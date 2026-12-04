@@ -169,6 +169,7 @@ def test_shop_recheck_allows_consumption_but_rejects_insufficient_funds(tmp_path
     monkeypatch.setattr(paths, 'MEASURE_DIR', tmp_path)
     app = AppConfig()
     cfg = app.instances[0]
+    cfg.access.mode = 'browser'
     cfg.stock = StockConfig(gold_reserve=1000, rules=[
         StockRule(kind='item', id=200, enabled=True, below=20, target=30)])
     instance = Instance(app, cfg, Listener())

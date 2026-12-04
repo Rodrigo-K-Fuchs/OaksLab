@@ -45,22 +45,41 @@ class BotEngine:
         self._sending = False
         self._deferred: list[tuple[str, tuple]] = []
         self._ctx: Ctx | None = None
+        self._capture_wake = asyncio.Event()
 
     async def run(self) -> None:
+        next_regular = self.clock() + self.TICK_S
         while True:
-            await asyncio.sleep(self.TICK_S)
+            # A death/confirmed ball can wake capture immediately. Other tasks
+            # retain their normal cadence and cannot be starved by a busy hunt.
+            wait = max(0, next_regular - self.clock())
+            if wait:
+                try:
+                    await asyncio.wait_for(self._capture_wake.wait(), timeout=wait)
+                except TimeoutError:
+                    pass
+            self._capture_wake.clear()
+            capture_only = self.clock() < next_regular
             try:
-                await self.tick()
+                await self.tick(capture_only=capture_only)
             except asyncio.CancelledError:
                 raise
             except Exception:
                 log.exception("erro no motor de tarefas")
+            if not capture_only:
+                next_regular = self.clock() + self.TICK_S
 
     def active(self) -> bool:
         h = self.host
-        return h.is_online() and h.cfg.actions_enabled and h.state.welcomed
+        return h.is_online() and h.cfg.actions_enabled and h.state.welcomed and not self.blocked_reason()
 
-    async def tick(self) -> None:
+    def blocked_reason(self) -> str | None:
+        return getattr(self.host, "action_block_reason", lambda: None)()
+
+    async def tick(self, *, capture_only: bool = False) -> None:
+        h = self.host
+        if h.is_online() and h.cfg.actions_enabled and h.state.welcomed and hasattr(h, "recover_access"):
+            await h.recover_access()
         cfg = (self.host.effective_config() if hasattr(self.host, "effective_config")
                else self.host.cfg)
         for task in self.tasks:
@@ -76,10 +95,14 @@ class BotEngine:
             stock_demands=self.host.restock_demands() if hasattr(self.host, "restock_demands") else {},
             ranking=list(getattr(self.host, "ranking", None) or []),
             ranking_age_s=self.host.ranking_age_s() if hasattr(self.host, "ranking_age_s") else 0.0,
+            capture_visible_slots=getattr(self.host, "capture_visible_slots", None),
+            clock=self.clock,
         )
         for task in self.tasks:
             if not self.active():
                 break
+            if capture_only and task.key != "capture":
+                continue
             now = ctx.now = self.clock()
             if not task.enabled(cfg) or now < task.retry_at:
                 continue
@@ -146,6 +169,13 @@ class BotEngine:
         events = [dict(e, _oaks_observed_at=observed_at) for e in events if isinstance(e, dict)]
         for task in self.tasks:
             task.on_events(events, self.host._log)
+        cfg = self.host.cfg
+        if (cfg.access.mode == "browser" and cfg.actions_enabled and cfg.capture.enabled
+                and any(e.get("k") == "bola" or
+                        (e.get("k") == "morte" and e.get("quem") == "selvagem") for e in events)):
+            # Coalesce many deaths into one wakeup. Deferred receipts reach here
+            # only after the task stores its pending throw, avoiding replay.
+            self._capture_wake.set()
 
     def on_message(self, msg: dict) -> None:
         if self._sending:
@@ -156,7 +186,10 @@ class BotEngine:
 
     def statuses(self) -> list[dict]:
         cfg = self.host.cfg
+        blocked = self.blocked_reason() if cfg.actions_enabled else None
         return [
-            {"key": t.key, "label": t.label, "status": t.status, "enabled": t.enabled(cfg)}
+            {"key": t.key, "label": t.label,
+             "status": f"acesso interrompido: {blocked}" if blocked and t.enabled(cfg) else t.status,
+             "enabled": t.enabled(cfg)}
             for t in self.tasks
         ]

@@ -55,6 +55,12 @@ class Choice:
     trust: float = 0.0          # parte medida (0 = só estimativa, 1 = só medição)
     measured_min: float = 0.0
     score: float = 0.0
+    simulated_kills_h: float = 0.0
+    measured_kills_h: float | None = None
+    sample_level: int | None = None
+    trainer_xp_multiplier: float = 1.0
+    pokemon_xp_multiplier: float = 1.0
+    rewards_calibrated: bool = False
 
     def metric(self, metric: str) -> float:
         if metric == "gold":
@@ -69,9 +75,16 @@ class Choice:
             "types": list(self.types), "pokemon": self.pokemon_name, "pokemon_id": self.pokemon_id,
             "pokemon_level": self.pokemon_level, "kills_h": round(self.kills_h),
             "xp_h": round(self.xp_h), "gold_h": round(self.gold_h), "potion_h": round(self.potion_h),
+            "xp_pokemon_h": round(self.xp_pokemon_h), "score": round(self.score),
             "net_gold_h": round(self.net_gold_h), "viable": self.viable, "reason": self.reason,
             "trust": round(self.trust, 2), "measured_min": round(self.measured_min, 1),
             "hit_frac": round(self.hit_frac, 3), "fight_frac": round(self.fight_frac, 3),
+            "basis": "measured" if self.trust == 1 else "blended" if self.trust else "simulated",
+            "sample_level": self.sample_level, "simulated_kills_h": round(self.simulated_kills_h),
+            "measured_kills_h": round(self.measured_kills_h) if self.measured_kills_h is not None else None,
+            "trainer_xp_multiplier": round(self.trainer_xp_multiplier, 4),
+            "pokemon_xp_multiplier": round(self.pokemon_xp_multiplier, 4),
+            "rewards_calibrated": self.rewards_calibrated, "one_shot": self.one_shot,
         }
 
 
@@ -208,30 +221,41 @@ class Planner:
         xp_kill = combat.xp_per_kill(lvl)
         gold_kill = combat.gold_per_kill(lvl)
         kills = sim.kills_h
-        xp = kills * xp_kill
+        multipliers = meter.reward_multipliers(p["id"]) if meter else None
+        trainer_mult, pokemon_mult = multipliers or (1.0, 1.0)
+        xp = kills * xp_kill * trainer_mult
         gold = kills * gold_kill
         potion = kills * sim.dmg_per_kill * combat.GOLD_PER_HP if potions else 0.0
         c = Choice(**{**base.__dict__})
         c.pokemon_id = p["id"]
         c.pokemon_name = fighter.name
         c.pokemon_level = fighter.level
+        c.simulated_kills_h = sim.kills_h
+        c.trainer_xp_multiplier, c.pokemon_xp_multiplier = trainer_mult, pokemon_mult
+        c.rewards_calibrated = multipliers is not None
         c.hit_frac = sim.worst_hit_frac
         c.fight_frac = sim.worst_fight_frac
         c.one_shot = sim.one_shot
         c.viable = sim.survives(margin, potions)
         c.reason = "" if c.viable else sim.risk_text(margin, potions)
-        xp_p = xp
-        sample = meter.get(h["slug"], p["id"]) if meter else None
+        xp_p = kills * xp_kill * pokemon_mult
+        sample = meter.get(h["slug"], p["id"], level=fighter.level) if meter else None
         if sample and sample.trust > 0:
             w = sample.trust
             r = sample.rates()
             kills = (1 - w) * kills + w * r["kills_h"]
-            xp = (1 - w) * xp + w * r["xp_trainer_h"]
-            xp_p = (1 - w) * xp_p + w * r["xp_pokemon_h"]
+            # Compare all hunts under the currently observed XP multipliers.
+            # Older buffs must not make a measured hunt beat every unvisited one.
+            measured_xp = r["kills_h"] * xp_kill * trainer_mult if multipliers else r["xp_trainer_h"]
+            measured_xp_p = r["kills_h"] * xp_kill * pokemon_mult if multipliers else r["xp_pokemon_h"]
+            xp = (1 - w) * xp + w * measured_xp
+            xp_p = (1 - w) * xp_p + w * measured_xp_p
             gold = (1 - w) * gold + w * r["gold_h"]
             potion = (1 - w) * potion + w * r["potion_gold_h"]
             c.trust = w
             c.measured_min = sample.seconds / 60
+            c.sample_level = sample.level
+            c.measured_kills_h = r["kills_h"]
             if sample.faints and r["faints_h"] > mode.max_faints_h:
                 c.viable = False
                 c.reason = f"desmaiou aqui ({sample.faints}× em {sample.seconds / 60:.0f} min medidos)"

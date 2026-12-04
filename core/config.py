@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 from core import paths
 from core.fileio import write_text_atomic
+from core.timing import AccessConfig
 
 log = logging.getLogger(__name__)
 
@@ -109,6 +110,9 @@ class ModeConfig(BaseModel):
     """Objetivo da conta (fase 3): o bot escolhe a hunt e o pokemon ativo sozinho."""
     # off = não mexe em hunt nem no ativo; xp / gold = farm; hunt = hunt fixa ou aleatórias
     mode: Literal["off", "xp", "gold", "hunt"] = "off"
+    # Opt-in: XP progression may spend the cash above the explicit reserve.
+    # Other modes retain the saved starting-balance and capture-profit guards.
+    spend_for_xp: bool = False
     # xp: "trainer" = XP do treinador (escolhe o melhor par hunt × pokemon);
     #     "pokemon" = upar um pokemon escolhido (ele fica de ativo)
     xp_target: Literal["trainer", "pokemon"] = "trainer"
@@ -154,11 +158,16 @@ class InstanceConfig(BaseModel):
     actions_burst: int = 3
     # Chave geral: com False o bot só observa (painel e gravação), não envia nada.
     actions_enabled: bool = True
+    access: AccessConfig = Field(default_factory=AccessConfig)
     stock: StockConfig = Field(default_factory=StockConfig)
     capture: CaptureConfig = Field(default_factory=CaptureConfig)
     automation: GameAutomationConfig = Field(default_factory=GameAutomationConfig)
     bonuses: BonusConfig = Field(default_factory=BonusConfig)
     mode: ModeConfig = Field(default_factory=ModeConfig)
+
+    @property
+    def xp_spending_enabled(self) -> bool:
+        return self.mode.mode == "xp" and self.mode.spend_for_xp
 
 
 class AppConfig(BaseModel):

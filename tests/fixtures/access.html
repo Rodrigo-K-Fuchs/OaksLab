@@ -1,0 +1,18 @@
+<!doctype html><meta charset="utf-8">
+<style>
+  .hidden { display: none !important; }
+  button { min-width: 150px; min-height: 38px; margin: 5px; }
+  input { width: 160px; height: 30px; }
+</style>
+<div id="modal" class="hidden"><button id="modal-fechar">Close menu</button></div>
+<div id="caidos-bolas"><button class="caidos-bola on"><img src="/assets/ball-poke.png">Poke</button></div>
+<div id="caidos-lista"><button class="caido" data-slot="1">Fallen target</button></div>
+<input id="private-login" type="password"><input id="quantity" value="123">
+<script>
+  window.clicks = 0;
+  document.querySelector('.caido').onclick = async ev => {
+    clicks++;
+    window.lastTrusted = ev.isTrusted;
+    await window.action?.({t:'ball.throw', ballId:1, slot:1});
+  };
+</script>

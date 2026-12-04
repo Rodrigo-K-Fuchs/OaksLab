@@ -1,5 +1,47 @@
 # Oak's Lab
 
+## API local para suporte
+
+A API de diagnóstico permite investigar contas, capturas, reposição e falhas sem
+controlar o desktop. Inicia com o app; `python -m core.debug_api serve` também a
+inicia separadamente. Use `python -m core.debug_api doctor conta1` para consultar
+os bloqueios ou `python -m core.debug_api snapshot conta1` para o relatório.
+É autenticada e restrita a localhost, com idade dos dados explícita. Também permite
+`pause`, `resume`, `reopen` da conta e `restart` do app, com recibos consultáveis
+e proteção contra repetição de comandos.
+Rotas HTTP, token local, exemplos e limites: [guia da API](docs/06-debug-api.md).
+
+## Reposição por objetivo e diagnóstico
+
+Em **Configurar → Estoque**, habilite **Farm XP: permitir investimento em suprimentos**
+para investir o ouro acima da reserva fixa durante Farm XP. Esse modo não exige lucro
+para capturar nem eleva a reserva ao saldo de abertura. A reserva fixa, o teto por hora,
+os lotes adaptativos e a confirmação de cada compra continuam valendo. Ao trocar para
+outro modo, as proteções de saldo de abertura e lucro configuradas voltam a valer.
+O padrão de instalações existentes é manter essa opção desligada até ser escolhida.
+
+O Deck mostra quando o orçamento bloqueia a reposição. **Investindo em XP** identifica
+uma hunt com custo líquido no modo XP; o custo continua visível e não vira lucro.
+
+O app atualiza automaticamente **data/measure/<conta>.session.json** a cada 5 segundos
+enquanto observa a conta. O diagnóstico contém a política efetiva, reserva, orçamento,
+estoque, próximos lotes, tarefas e suas esperas, acesso interrompido e as últimas 40
+tentativas do bot. Também identifica o processo e a versão do código em execução.
+Confira `updated_at`; mais de 30 segundos sem atualização pode indicar conta parada
+ou observação interrompida. `confirmed` é o resultado devolvido pela camada de acesso;
+compare-o com os recibos/estoques para investigar uma compra.
+`access.step` identifica o controle em uso; `access.last_failure` registra a última
+falha com horário, ação, controle e etapa, sem copiar texto da página.
+
+Uma troca de hunt interrompida fecha o mapa enquanto o bot está ativo. Fechar esse
+menu não depende de um corpo ainda existir; o arremesso continua exigindo um alvo
+válido. Pausar ou parar impede também os cliques de limpeza. Uma tentativa de bola
+não concluída aparece no status da Captura, sem contar como bola enviada.
+
+Esse arquivo é local e ignorado pelo Git. Um assistente com acesso à pasta pode lê-lo
+sem controlar o computador. Para suporte remoto, compartilhe esse arquivo explicitamente;
+o app não faz upload automático. Ele não exporta cookies, tokens, chat nem o perfil de login.
+
 App de desktop que roda bots para o pokeidle.io — até 4 contas, cada uma com o seu modo. Documentação do jogo, da especificação e da arquitetura em [docs/](docs/README.md).
 
 **Estado atual: fase 3 concluída** — o app abre a conta num Chrome próprio, mostra o jogo ao vivo no painel e cuida sozinho de **estoque**, **automações do jogo** e **bônus diários** (Passe, Prey grátis, Chocadeira). Desde a fase 3 ele também **escolhe e troca de hunt e de pokemon ativo sozinho** nos modos **Farm XP**, **Farm Ouro** e **Hunt**, com um simulador de combate conferido com batalhas reais. A fase 4 começou: o bot já **arremessa bolas** sozinho (só nas espécies que faltam, ou em todo pokemon derrotado).
@@ -99,6 +141,10 @@ Com a conta **online** no bot, faça à mão, na janela do jogo, o que o bot vai
 10. Clique em **Parar**.
 
 A gravação fica em `data/recordings/conta1/` (arquivo `.jsonl` + `.summary.json`). Campos com cara de segredo ou dado pessoal (token, senha, e-mail, aparelho, código 2FA, sessão…, em qualquer grafia) são trocados por `***` antes de gravar, e texto que não é JSON nunca é gravado. Ela permite confirmar os campos marcados **(verificar)** nos documentos.
+
+## Estudo de interação / framework de acesso
+
+Cada conta agora aceita `access.mode`: `protocol` (baseline existente e padrão), `timed_protocol` (tempo por ação) ou `browser` (controles visíveis com mouse/teclado do Playwright, rechecagem e confirmação). A gravação comportamental é opcional e mantém os metadados do navegador separados. Configuração, calibração com sessões manuais, comparação e testes locais estão em [docs/05-access-study.md](docs/05-access-study.md). Os tempos iniciais ainda não são calibrados. Além das fixtures locais, captura e compras foram exercitadas na conta autenticada (cliente v1.510.10).
 
 ## Estrutura
 

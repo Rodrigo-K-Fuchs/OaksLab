@@ -1,0 +1,100 @@
+<!doctype html><meta charset="utf-8">
+<style>
+.hidden {display:none!important} button {min-width:125px;min-height:32px;margin:3px}
+input {min-height:24px} .poke-linha {padding:8px;border:1px solid black;width:250px}
+img {width:16px;height:16px} #modal {border:1px solid gray;padding:8px}
+</style>
+<div class="menu-topo">
+<button data-modal="mapa">Map</button><button data-modal="market">Market</button>
+<button data-modal="passe">Pass</button></div><button id="btn-bolsa">Bag</button>
+<div id="time"><div class="poke-linha" data-id="2"><div class="pl-nome">Team member</div></div></div>
+<button id="ir-centro">Center</button><div id="centro-barra" class="hidden">At center</div>
+<button id="centro-curar">Heal</button>
+<label><input type="checkbox" id="auto-potion">Potion</label>
+<label><input type="checkbox" id="auto-revive">Revive</label>
+<label><input type="checkbox" id="auto-voltar-hunt">Return</label>
+<div id="auto-limiar"><input type="range" class="auto-limiar-barra" min="10" max="100" step="10" value="30"></div>
+<div id="auto-potion-opts"><button class="auto-chip"><img src="/small_potion.png">Potion 200</button></div>
+<div id="auto-revive-opts"><button class="auto-chip"><img src="/revive.png">Revive 205</button></div>
+<div id="modal" class="hidden"><button id="modal-fechar">Close</button><div id="modal-corpo"></div></div>
+<div id="confirmar" class="hidden"><div class="pry-esc"></div><button id="confirmar-sim">Choose</button></div>
+<script>
+const $ = s => document.querySelector(s);
+const auto = {autoPotion:false, autoRevive:false, autoVoltarHunt:false, potionIds:[], reviveIds:[], hpLimiar:0.3};
+window.packets = [];
+async function emit(packet, events=[], patch={}) {
+  packets.push(packet);
+  await window.action({packet, events, patch});
+}
+function modal(html) { $('#modal-corpo').innerHTML = html; $('#modal').classList.remove('hidden'); }
+$('#modal-fechar').onclick = () => $('#modal').classList.add('hidden');
+$('.poke-linha').onclick = async () => {
+  await emit({t:'team.active',pokemonId:2}, [], {activeId:2}); $('.poke-linha').classList.add('ativo');
+};
+$('#ir-centro').onclick = async () => {
+  await emit({t:'centro.ir'}, [{k:'centro'}], {noCentro:true}); $('#centro-barra').classList.remove('hidden');
+};
+$('#centro-curar').onclick = () => emit({t:'centro.curar'}, [{k:'curado'}]);
+for (const [field,sel] of [['autoPotion','#auto-potion'],['autoRevive','#auto-revive'],['autoVoltarHunt','#auto-voltar-hunt']]) {
+  $(sel).onchange = async ev => { auto[field]=ev.target.checked; await emit({t:'auto.set',...auto},[],{automation:{...auto}}); };
+}
+$('.auto-limiar-barra').onchange = async ev => {
+  auto.hpLimiar=Number(ev.target.value)/100; await emit({t:'auto.set',...auto},[],{automation:{...auto}});
+};
+for (const [field,sel,id] of [['potionIds','#auto-potion-opts',200],['reviveIds','#auto-revive-opts',205]]) {
+  $(sel+' button').onclick = async ev => {
+    auto[field]=auto[field].includes(id)?[]:[id];
+    await emit({t:'auto.set',...auto},[],{automation:{...auto}});
+    $(sel+' button').classList.toggle('on',auto[field].includes(id));
+  };
+}
+$('[data-modal="passe"]').onclick = () => {
+  modal('<button id="ps-resgatar">Claim</button>');
+  $('#ps-resgatar').onclick = async () => { await emit({t:'passe.resgatar'}); $('#ps-resgatar').remove(); };
+};
+$('[data-modal="mapa"]').onclick = () => {
+  modal('<div id="f-regiao"><button data-regiao="kanto">Region</button></div><div id="mapa-modo"><button data-modo="mapa">Map</button></div><input id="f-mapa" value="old filter"><div id="mapa-tela"><button class="marcador" data-slug="paras">Paras</button></div>');
+  $('.marcador').onclick = async () => {
+    if ($('#f-mapa').value) return;
+    await emit({t:'hunt.select',slug:'paras'},[{k:'hunt'}],{huntSlug:'paras',noCentro:false}); $('#modal').classList.add('hidden');
+  };
+};
+function prey() {
+  modal('<div id="pry" data-dia="2026-12-02"><section class="pry-cartela" data-cartela="0"><button class="pry-girar">Free roll</button><div class="pry-quad-pokemon"><button class="pry-c-pk" data-pk="46">Paras</button></div></section></div>');
+  $('.pry-girar').onclick = async () => {
+    await emit({t:'prey.roletar',cartela:0,categoria:'tudo',dia:'2026-12-02',n:0},[{k:'preyRoletou'}]);
+    $('.pry-cartela').classList.add('rolada'); $('.pry-quad-pokemon').classList.add('escolhivel');
+  };
+  $('.pry-c-pk').onclick = () => {
+    $('#confirmar').classList.remove('hidden');
+    $('#confirmar-sim').onclick = async () => {
+      await emit({t:'prey.escolher',cartela:0,dia:'2026-12-02',pk:46},[{k:'preyEscolheu'}]);
+      $('.pry-cartela').classList.add('completa'); $('#confirmar').classList.add('hidden');
+    };
+  };
+}
+function eggs() {
+  modal('<div class="chc-grade"><div class="chc-slot livre"><button class="chc-por pot-p2">Egg</button></div></div>');
+  $('.chc-por').onclick = async () => {
+    await emit({t:'chocadeira.colocar',slot:0,ovo:'p2'},[{k:'ovoColocado'}]); $('.chc-slot').className='chc-slot ocupado';
+  };
+}
+$('#btn-bolsa').onclick = () => {
+  modal('<button class="mochila-bolso" data-aba="prey">Prey</button><button class="mochila-bolso" data-aba="chocadeira">Eggs</button>');
+  $('[data-aba="prey"]').onclick=prey; $('[data-aba="chocadeira"]').onclick=eggs;
+};
+$('[data-modal="market"]').onclick = () => {
+  modal('<div id="mk-modos"><button data-aba="compra">Buy</button></div><div id="mk-corpo"><nav class="mk-lado"><button class="mk-cat">Balls</button><button class="mk-cat">Potions</button><button class="mk-cat">Revives</button></nav><div id="cards"></div></div>');
+  for (const [i,button] of [...document.querySelectorAll('.mk-cat')].entries()) {
+    button.onclick=()=>{
+      const kind=i===0?'ball':'item', id=[1,200,205][i], key=(i===0?'b':'i')+id;
+      $('#cards').innerHTML=`<div class="mk-card" data-chave="${key}"><span class="mk-tem" data-tem="0"></span><div class="mk-qtd"><input value="1"></div><button class="mk-pal-comprar">Buy now</button></div>`;
+      $('.mk-pal-comprar').onclick=async()=>{
+        const qty=Number($('.mk-qtd input').value);
+        await emit({t:'shop.buy',kind,id,qty},[{k:'compra',qtd:qty}],{[i===0?'balls':'items']:{[id]:qty}});
+        $('.mk-tem').dataset.tem=qty;
+      };
+    };
+  }
+};
+</script>

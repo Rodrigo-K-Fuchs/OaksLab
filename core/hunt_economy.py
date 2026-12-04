@@ -97,7 +97,10 @@ class HuntEconomy:
         auto = state.automation
         server_capture = bool(auto.get('autoBallAteCapturar') or auto.get('autoBallSemParar'))
         capture_mode = 'jogo' if server_capture else 'bot' if cfg.actions_enabled and cfg.capture.enabled else 'manual/pausado'
-        policy = {'capture_mode': capture_mode, 'capture': cfg.capture.model_dump() if capture_mode == 'bot' else {},
+        capture_policy = cfg.capture.model_dump() if capture_mode == 'bot' else {}
+        if capture_policy and cfg.xp_spending_enabled:
+            capture_policy['protect_profit'] = False
+        policy = {'capture_mode': capture_mode, 'capture': capture_policy,
                   'auto': {k: auto.get(k) for k in ('autoPotion', 'potionIds', 'hpLimiar', 'autoRevive',
                             'reviveIds', 'autoBallAteCapturar', 'autoBallSemParar', 'ballIds')},
                   'season': (eu.get('diaSazonal') or {}).get('chave'), 'species': p.get('speciesId')}

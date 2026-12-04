@@ -128,7 +128,7 @@ def test_stock_respects_reserve_hour_cap_and_9999_per_order():
     assert orders[0].qty == 100
     # teto por hora já gasto
     orders, notes = plan_purchases(SHOP, stock(rule, max_spend_per_hour=1000), {}, {200: 0}, gold=10**9, spent_last_hour=1000)
-    assert orders == [] and notes == ["sem ouro para Small Potion"]
+    assert orders == [] and notes == ["teto de 1.000 ouro/h atingido"]
 
 
 def test_stock_keeps_filling_until_target_after_crossing_minimum():

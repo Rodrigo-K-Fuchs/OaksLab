@@ -295,8 +295,8 @@ class FakeSession:
     async def set_zoom(self, percent):
         self.zoom = percent
 
-    async def send(self, msg):
-        return {"ok": True}
+    async def send(self, msg, *, valid=lambda: True):
+        return {"ok": bool(valid())}
 
 
 class Listener:

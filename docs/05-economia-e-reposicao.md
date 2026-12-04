@@ -1,6 +1,6 @@
 # 05 — Economia de captura e reposição
 
-Como o bot conta o que a hunt rende e o que ela consome, e como ele repõe bolas, poções e revives. Veio do PR #1 (CamposIgor97), sem a parte de acesso por cliques no navegador.
+Como o bot conta o que a hunt rende e o que ela consome, e como ele repõe bolas, poções e revives. O framework de acesso e os controles do navegador estão no [guia de acesso](05-access-study.md); o diagnóstico sem controle do desktop está no [guia da API local](06-debug-api.md).
 
 ## Captura, reposição e economia
 
@@ -21,6 +21,8 @@ As opções de proteção ficam em **Configurar → Captura / Estoque**:
 - `capture.protect_profit`: espera o loot observado financiar a próxima bola, mantendo uma reserva estimada de duas doses da poção automática mais cara em uso. Sem preço conhecido ou após uma lacuna de observação, aguarda inspeção/reabertura.
 - `stock.protect_starting_gold`: a reserva efetiva é o maior valor entre a reserva configurada e o saldo na abertura. As compras usam só o excedente, respeitando também o teto de gasto por hora. Quantidade, necessidade e orçamento são conferidos novamente imediatamente antes do input.
 - As regras existentes de estoque continuam sendo “abaixo de X, completar até Y”. O Market do NPC abre sobre a hunt; não é necessário viajar ao Centro para comprar.
+
+Em **Farm XP**, a opção **permitir investimento em suprimentos** (`mode.spend_for_xp`, desligada por padrão) permite gastar o excedente da reserva fixa sem exigir lucro nem preservar o saldo de abertura. A reserva fixa, o teto por hora e a confirmação das compras continuam valendo. Ao sair de Farm XP, as proteções de lucro e saldo de abertura salvas voltam a valer. A interface mostra **Investindo em XP** quando esse modo tem custo líquido; o custo permanece visível.
 
 Essas proteções limitam os comandos do bot; não garantem saldo ou lucro futuro contra mudanças de preço, gastos manuais, falta de loot ou consumo contínuo da automação de cura do jogo. Pausar o bot deixa essas automações do próprio jogo como estavam. Para encerrar a observação, pare a conta.
 

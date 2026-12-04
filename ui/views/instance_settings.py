@@ -171,7 +171,16 @@ class InstanceSettingsDialog(QDialog):
         lay.addWidget(self.stock_on)
         self.protect_gold = QCheckBox("Preservar também o saldo de ouro ao abrir a conta")
         self.protect_gold.setChecked(st.protect_starting_gold)
+        self.protect_gold.setToolTip('Usa o maior valor entre a reserva fixa e o saldo ao abrir. '
+                                    'Compras manuais podem deixar a reposição sem orçamento. '
+                                    'Não se aplica ao investimento em Farm XP.')
         lay.addWidget(self.protect_gold)
+        self.xp_spending = QCheckBox('Farm XP: permitir investimento em suprimentos até a reserva fixa')
+        self.xp_spending.setChecked(self.cfg.mode.spend_for_xp)
+        self.xp_spending.setToolTip('Só no modo Farm XP: permite reposição e captura sem exigir lucro. '
+                                   'Respeita a reserva fixa, o teto por hora e as regras de estoque. '
+                                   'Ao sair de Farm XP, as proteções salvas voltam a valer.')
+        lay.addWidget(self.xp_spending)
         lay.addWidget(_note(
             "Quando a quantidade de um item fica abaixo do mínimo, o bot compra no Market do NPC "
             "até chegar no alvo. Cada compra tem no máximo 9.999 unidades; se faltar mais, ele faz outra."
@@ -191,6 +200,15 @@ class InstanceSettingsDialog(QDialog):
         if gold is not None:
             limits.addWidget(QLabel(f"Ouro agora: <b>{num(gold)}</b>"))
         lay.addLayout(limits)
+        self.stock_budget_preview = _note('')
+        lay.addWidget(self.stock_budget_preview)
+        self.xp_spending.toggled.connect(self._refresh_stock_budget)
+        self.protect_gold.toggled.connect(self._refresh_stock_budget)
+        self.gold_reserve.valueChanged.connect(self._refresh_stock_budget)
+        self.max_hour.valueChanged.connect(self._refresh_stock_budget)
+        for button in self.mode_tab.mode_buttons.values():
+            button.toggled.connect(self._refresh_stock_budget)
+        self._refresh_stock_budget()
 
         self.adaptive_on = QGroupBox("Planejar a reposição pela duração dos suprimentos nesta hunt")
         self.adaptive_on.setCheckable(True)
@@ -255,6 +273,21 @@ class InstanceSettingsDialog(QDialog):
             lay.addWidget(_note("As quantidades aparecem quando a conta estiver online."))
         return w
 
+    def _refresh_stock_budget(self, *_):
+        xp = self.mode_tab.mode_buttons['xp'].isChecked() and self.xp_spending.isChecked()
+        stock = self.snap.get('restock') or {}
+        gold = self.snap.get('gold')
+        opening = (self.snap.get('economy') or {}).get('start_gold')
+        floor = self.gold_reserve.value()
+        if self.protect_gold.isChecked() and not xp:
+            floor = max(floor, opening if opening is not None else gold or 0)
+        budget = max(0, gold - floor) if gold is not None else None
+        if budget is not None and self.max_hour.value():
+            budget = min(budget, max(0, self.max_hour.value() - stock.get('spent_last_hour', 0)))
+        policy = 'Farm XP: investir para progredir' if xp else 'Proteção de ouro'
+        self.stock_budget_preview.setText(f'{policy} · reserva efetiva {num(floor)} · '
+                                          f'disponível para reposição {num(budget)} ouro (saldo ao abrir esta tela)')
+
     # ------------------------------------------------------------------ Captura
     def _capture_tab(self) -> QWidget:
         capture = self.cfg.capture
@@ -268,7 +301,8 @@ class InstanceSettingsDialog(QDialog):
         self.protect_profit = QCheckBox("Capturar só com loot suficiente para repor os consumíveis")
         self.protect_profit.setChecked(capture.protect_profit)
         self.protect_profit.setToolTip("Espera o loot cobrir o consumo confirmado, a próxima bola e mais duas poções. "
-                                      "Se faltar preço ou houver desconexão, espera inspeção e reabertura.")
+                                      "Se faltar preço ou houver desconexão, espera inspeção e reabertura. "
+                                      "Não se aplica quando o investimento em Farm XP está ativo.")
         lay.addWidget(self.protect_profit)
         rules = _note(CAPTURE_RULES)
         rules.setTextFormat(Qt.RichText)
@@ -588,6 +622,7 @@ class InstanceSettingsDialog(QDialog):
             QMessageBox.warning(self, "Captura", problem)
             return
         self.mode_tab.apply(c.mode)
+        c.mode.spend_for_xp = self.xp_spending.isChecked()
         c.stock.enabled = self.stock_on.isChecked()
         c.stock.adaptive = AdaptiveStockConfig(enabled=self.adaptive_on.isChecked(),
             **{key: field.value() for key, field in self.adaptive_fields.items()})

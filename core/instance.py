@@ -24,6 +24,7 @@ from browser.session import BrowserSession
 from core import paths
 from core.actions import ActionRejected, RateLimiter, check_allowed
 from core.config import AppConfig, InstanceConfig
+from core.diagnostics import Diagnostics
 from core.recorder import TrafficRecorder
 from core.session_stats import SessionStats
 from core.economy import SessionEconomy
@@ -96,6 +97,8 @@ class Instance:
         self.economy = SessionEconomy(self._replacement_price)
         self._economy_saved_at = 0.0
         self._demand_cache = None
+        self.diagnostics = Diagnostics(paths.ROOT)
+        self._browser_diagnostic = {"available": False, "reason": "browser_closed"}
         self.limiter = RateLimiter(cfg.actions_per_second, cfg.actions_burst)
         self.recorder: TrafficRecorder | None = None
         self.session: BrowserSession | None = None
@@ -153,8 +156,13 @@ class Instance:
             on_browser_window=lambda hwnd: getattr(
                 self.listener, "on_browser_window", lambda *_args: None
             )(self.id, hwnd),
+            access=self.cfg.access,
+            state=lambda: self.state,
             can_act=lambda: (self.session is session and self.is_online() and self.cfg.actions_enabled
-                             and self.state.welcomed),
+                             and self.state.welcomed and self.cfg.access == session.access),
+            before_input=self.limiter.acquire,
+            behavior_folder=paths.recordings_dir(self.id) / "behavior",
+            behavior_mode=lambda: "manual" if not self.cfg.actions_enabled else self.cfg.access.mode,
         )
         self.session = session
         self._set_status(Status.STARTING)
@@ -182,6 +190,7 @@ class Instance:
                 return
         self._set_status(Status.WAITING_LOGIN, "faça login na janela do jogo, se pedir")
         self._spawn(self._heartbeat())
+        self._spawn(self._observe_browser())
         self._spawn(asyncio.to_thread(ITEM_DB.ensure_loaded))
         self._spawn(self.engine.run())
         self._spawn(self._planner_loop())
@@ -213,6 +222,7 @@ class Instance:
                 await self._close_session(session)
             self._close_recorder()
         if self.session is None:  # ninguém abriu de novo enquanto fechava
+            self._browser_diagnostic = {"available": False, "reason": "browser_closed"}
             self._set_status(status, detail)
             self._request_snapshot(force=True)
             self._save_observation(force=True)
@@ -236,6 +246,8 @@ class Instance:
         """Troca a configuração com a conta rodando (vale a partir do próximo tique)."""
         if cfg.mode != self.cfg.mode:
             self._ranking_sig = None  # modo mudou: refaz o ranking no próximo ciclo
+        if cfg.access != self.cfg.access and self.session is not None:
+            self._log("acesso: configuração alterada; feche e reabra a conta para aplicar")
         self.cfg = cfg
         if self.is_online():
             self.hunt_economy.observe(self.state, self.cfg)
@@ -245,6 +257,20 @@ class Instance:
 
     def is_online(self) -> bool:
         return self.session is not None and self.status == Status.ONLINE
+
+    def action_block_reason(self) -> str | None:
+        controller = getattr(self.session, "interactions", None)
+        return getattr(controller, "halted", None)
+
+    async def recover_access(self) -> None:
+        session = self.session
+        if not self.action_block_reason() or session is None:
+            return
+        action = session.interactions.halted_action
+        result = await session.recover()
+        if self.session is session and result is not None:
+            self._log(f"acesso: {action} reconciliado ({result.value}); ações liberadas sem repetir a entrada")
+            self._request_snapshot(force=True)
 
     async def set_zoom(self, percent: int) -> None:
         self._zoom_percent = max(50, min(200, int(percent)))
@@ -300,19 +326,33 @@ class Instance:
                     return any(o.entry.kind == msg["kind"] and o.entry.id == msg["id"] and 0 < msg["qty"] <= o.qty for o in orders)
                 if msg["t"] != "ball.throw":
                     return True
-                return (cfg.capture.enabled and (not cfg.capture.protect_profit or self.capture_affordable(msg["ballId"]))
+                return (cfg.capture.enabled and (not self.effective_config().capture.protect_profit or self.capture_affordable(msg["ballId"]))
                         and corpse is not None and capture.corpses.get(msg["slot"]) is corpse
                         and self.state.hunt_slug == hunt and self.state.balls.get(msg["ballId"], 0) > 0
                         and not game_auto_ball(self.state) and not busy_elsewhere(self.state)
                         and (corpse.expires is None or corpse.expires > time.monotonic())
                         and capture.wanted(SimpleNamespace(cfg=cfg, state=self.state, now=time.monotonic()), corpse.species_id))
 
-            await self.limiter.acquire()
+            if cfg.access.mode != "browser":
+                await self.limiter.acquire()
             if not valid():
+                self.diagnostics.action(msg, "state_changed_before_input")
                 return False
-            result = await session.send(msg, valid=valid)
+            attempt = self.diagnostics.action(msg, "awaiting_result")
+            try:
+                result = await session.send(msg, valid=valid)
+            except BaseException:
+                attempt['status'] = 'interrupted'
+                raise
+            attempt['status'] = ('confirmed' if result.get('ok') else
+                                 'submitted_unconfirmed' if result.get('submitted') else 'not_completed')
+            attempt['finished_at'] = time.time()
             if not result.get("ok"):
                 self._log(f"falhou {msg.get('t')}: {result.get('erro')}")
+                # A server refusal still confirms that input was submitted. The
+                # engine delivers the buffered error after pending state is stored.
+                if result.get("submitted") and result.get("erro") == "failure":
+                    return True
                 return False
             return True
 
@@ -430,6 +470,39 @@ class Instance:
             except Exception:
                 log.exception("[%s] erro no pulso da instância", self.id)
 
+    async def capture_visible_slots(self) -> list[int] | None:
+        """Fresh selection evidence; an unavailable probe never authorizes input."""
+        session = self.session
+        ui = getattr(session, "ui", None)
+        if ui is None:
+            return None
+        try:
+            async with asyncio.timeout(1):
+                slots = await ui.capture_visible_slots()
+            return slots if self.session is session else None
+        except Exception:
+            return None
+
+    async def _observe_browser(self) -> None:
+        """Bounded, observe-only support probe, independent of the action lock."""
+        while self.session is not None:
+            session = self.session
+            ui = getattr(session, "ui", None)
+            controller = getattr(session, "interactions", None)
+            selector = (getattr(controller, "current_step", None)
+                        or (getattr(controller, "last_failure", None) or {}).get("selector"))
+            if ui is None:
+                record = {"available": False, "reason": "browser_not_ready"}
+            else:
+                try:
+                    async with asyncio.timeout(2):
+                        record = {"available": True, **await ui.debug_snapshot(selector)}
+                except Exception as exc:
+                    record = {"available": False, "reason": type(exc).__name__}
+            if self.session is session:
+                self._browser_diagnostic = {"observed_at": time.time(), **record}
+            await asyncio.sleep(5)
+
     def _pulse(self) -> None:
         # Tempo de hunt e medição só contam com a conta online: desconectada (ou jogando
         # em outro lugar), o estado guardado é velho e somaria horas sem abates.
@@ -473,6 +546,7 @@ class Instance:
             tuple((p.get("id"), p.get("level"), p.get("maxHp"), p.get("slot")) for p in s.team),
             s.level, (s.eu.get("diaSazonal") or {}).get("chave"), mode.model_dump_json(),
             potions_available(s),
+            self.meter.reward_multipliers((s.active_pokemon or {}).get("id")),
         )
         now = time.monotonic()
         if not force and sig == self._ranking_sig and now - self._ranking_at < self.RANKING_EVERY_S:
@@ -529,6 +603,7 @@ class Instance:
             "economy": self.economy.snapshot(),
             "hunt_economy": self.hunt_economy.snapshot(),
             "restock": self._restock_snapshot(),
+            "access": self._access_snapshot(),
             "tasks": self.engine.statuses(),
             "mode": {
                 "mode": self.cfg.mode.mode,
@@ -556,6 +631,11 @@ class Instance:
         }
 
     def effective_config(self) -> InstanceConfig:
+        if self.cfg.xp_spending_enabled:
+            return self.cfg.model_copy(update={
+                "stock": self.cfg.stock.model_copy(update={"protect_starting_gold": False}),
+                "capture": self.cfg.capture.model_copy(update={"protect_profit": False}),
+            })
         stock = self.cfg.stock
         if not stock.protect_starting_gold:
             return self.cfg
@@ -629,20 +709,72 @@ class Instance:
                           "minimum_batch": demand.minimum_batch if demand else 1,
                           "emergency": bool(demand and have <= demand.emergency_below),
                           "next_qty": order.qty if order else 0, "next_cost": order.cost if order else 0})
+        needs_stock = any(r['have'] < r['below'] for r in rules)
         return {"enabled": task.enabled(self.cfg), "status": task.status, "rules": rules,
+                "policy": "xp_investment" if self.cfg.xp_spending_enabled else "protected",
+                "configured_gold_reserve": self.cfg.stock.gold_reserve,
+                "protect_starting_gold": stock.protect_starting_gold,
+                "current_gold": self.state.gold,
+                "budget_blocked": task.enabled(self.cfg) and needs_stock and budget <= 0,
                 "gold_reserve": stock.gold_reserve, "max_spend_per_hour": stock.max_spend_per_hour,
                 "spent_last_hour": spent, "budget": budget, "adaptive": stock.adaptive.model_dump(),
                 "plan_note": notes[0] if notes else "estoque suficiente" if not orders else "lote pronto para reposição"}
 
+    def _access_snapshot(self) -> dict:
+        controller = getattr(self.session, "interactions", None)
+        ui = getattr(self.session, "ui", None)
+        capture_evidence = None
+        if (getattr(ui, "expected", None) or {}).get("t") == "ball.throw":
+            capture_evidence = {"requests": ui.capture_requests,
+                                "matching_request": ui.sent,
+                                "matching_receipt": ui.capture_receipt is not None}
+        started = getattr(controller, "pending_started_at", None)
+        return {"mode": self.cfg.access.mode, "pending": getattr(controller, "pending", None),
+                "pending_seconds": round(max(0, time.time() - started), 1) if started else None,
+                "hidden_tab_policy": self.cfg.access.hidden_tab,
+                "step": getattr(controller, "current_step", None),
+                "last_failure": getattr(controller, "last_failure", None),
+                "halted": getattr(controller, "halted", None),
+                "halted_action": getattr(controller, "halted_action", None),
+                "capture_evidence": capture_evidence,
+                "recoverable": getattr(controller, "can_reconcile", False)}
+
     def _save_observation(self, force: bool = False) -> None:
         now = time.monotonic()
-        if self.economy.start_gold is None or (not force and now - self._economy_saved_at < 5):
+        if not force and now - self._economy_saved_at < 5:
             return
         self._economy_saved_at = now
         report = {"updated_at": time.time(), "status": self.status.value,
+                  "schema_version": 2,
                   "actions_enabled": self.cfg.actions_enabled, "economy": self.economy.snapshot(),
+                  "mode": {"mode": self.cfg.mode.mode, "spend_for_xp": self.cfg.mode.spend_for_xp},
+                  "planner": {"metric": self.ranking_metric, "settings": self.cfg.mode.model_dump(),
+                              "age_seconds": round(self.ranking_age_s(), 1) if self._ranking_at >= 0 else None,
+                              "reward_calibration": self.meter.reward_snapshot(),
+                              "ranking": [c.as_row() for c in self.ranking[:self.RANKING_ROWS]]},
                   "hunt_economy": self.hunt_economy.snapshot(),
-                  "restock": self._restock_snapshot(), "tasks": self.engine.statuses()}
+                  "restock": self._restock_snapshot(), "access": self._access_snapshot(),
+                  "tasks": self.engine.statuses(),
+                  "automation": self._automation_snapshot(),
+                  "capture_policy": self.effective_config().capture.model_dump(),
+                  "diagnostics": self.diagnostics.snapshot(self.engine.tasks, now),
+                  "browser": dict(self._browser_diagnostic),
+                  "game": {"hunt_slug": self.state.hunt_slug, "in_center": self.state.in_center,
+                           "trainer_level": self.state.level,
+                           "active_pokemon": {k: v for k, v in (self.state.active_pokemon or {}).items()
+                                              if k in ("id", "speciesId", "level", "hp", "maxHp")}},
+                  "inventory": {**{f"ball:{k}": v for k, v in self.state.balls.items()},
+                                **{f"item:{k}": v for k, v in self.state.items.items()}}}
+        capture = next((task for task in self.engine.tasks if task.key == "capture"), None)
+        if capture is not None:
+            report["capture"] = {"tracked_corpses": len(capture.corpses),
+                "targets_seen": capture.targets_seen, "expired_unattempted": capture.expired_unattempted,
+                "awaiting_result": sum(c.thrown_at is not None for c in capture.corpses.values()),
+                "throws": capture.throws, "caught": capture.caught, "unanswered": capture.unanswered,
+                "visible_candidates": capture.visible_candidates,
+                "eligible_candidates": capture.eligible_candidates,
+                "estimated_input_seconds": round(capture.input_seconds, 2),
+                "selection_replans": capture.selection_replans}
         try:
             write_text_atomic(paths.MEASURE_DIR / f"{self.id}.session.json",
                               json.dumps(report, ensure_ascii=False, indent=2))

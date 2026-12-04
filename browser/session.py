@@ -11,15 +11,23 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import subprocess
+import time
 from pathlib import Path
 from typing import Awaitable, Callable
 
 from playwright.async_api import BrowserContext, Page, Playwright, WebSocket
 
 from core.actions import ALLOWED_TYPES, FIELD_RULES, check_allowed
+from core.behavior import BehaviorRecorder
+from core.state import GameState
+from core.timing import AccessConfig, ActionKind, TimingContext, TimingPolicy
+from browser.interaction import InteractionController
+from browser.pokeidle import PokeIdleUI
 
 HOOK_FILE = Path(__file__).with_name("hook.js")
+log = logging.getLogger(__name__)
 
 KEEP_AWAKE_ARGS = [
     "--disable-background-timer-throttling",
@@ -50,7 +58,12 @@ class BrowserSession:
         headless: bool = False,
         host_hwnd: int | None = None,
         on_browser_window: Callable[[int | None], None] | None = None,
+        access: AccessConfig | None = None,
+        state: Callable[[], GameState] | None = None,
         can_act: Callable[[], bool] = lambda: True,
+        before_input: Callable[[], Awaitable[None]] | None = None,
+        behavior_folder: Path | None = None,
+        behavior_mode: Callable[[], str] = lambda: "manual",
     ) -> None:
         self.profile_dir = profile_dir
         self.url = url
@@ -64,8 +77,18 @@ class BrowserSession:
         self.page: Page | None = None
         self._native_hwnd: int | None = None
         self._game_host = _host(url)
-        self._can_act = can_act
+        self.access = (access or AccessConfig()).model_copy(deep=True)
+        self._state = state or GameState
+        self._can_act, self._before_input = can_act, before_input
+        self._behavior_folder, self._behavior_mode = behavior_folder, behavior_mode
+        self.behavior: BehaviorRecorder | None = None
+        self.interactions: InteractionController | None = None
+        self.ui: PokeIdleUI | None = None
         self._send_lock = asyncio.Lock()
+        self._timing = TimingPolicy(self.access.timing)
+        self._last_message: dict | None = None
+        self._last_protocol_at: float | None = None
+        self._last_protocol_message: dict | None = None
 
     async def start(self, pw: Playwright, on_closed: Callable[[], Awaitable[None] | None]) -> None:
         self.profile_dir.mkdir(parents=True, exist_ok=True)
@@ -93,8 +116,16 @@ class BrowserSession:
         self.context.on("close", lambda _ctx: self._context_closed(on_closed))
         await self.context.expose_binding("__pokebotEmit", self._on_hook_event)
         await self.context.add_init_script(script=build_hook_script())
+        if self.access.record_behavior and self._behavior_folder is not None:
+            self.behavior = BehaviorRecorder(self._behavior_folder)
+            await self.context.expose_binding("__oaksStudy", self._on_behavior)
+            await self.context.add_init_script(script=Path(__file__).with_name("behavior.js").read_text(encoding="utf-8"))
 
         self.page = self.context.pages[0] if self.context.pages else await self.context.new_page()
+        if self.access.mode == "browser":
+            self.ui = PokeIdleUI(self.page, self._state)
+            self.interactions = InteractionController(self.page, self.access,
+                emit=lambda row: self._record_behavior("behavior", row), before_input=self._before_input)
         self.page.on("websocket", self._on_websocket)
         # A aba do jogo é a conta: fechada (mesmo com outras abas abertas) vale como janela fechada.
         self.page.on("close", lambda _page: on_closed())
@@ -133,17 +164,57 @@ class BrowserSession:
     async def stop(self) -> None:
         self._native_hwnd = None
         self.on_browser_window(None)
-        if self.context is not None:
-            ctx, self.context = self.context, None
-            await ctx.close()
+        try:
+            if self.context is not None:
+                ctx, self.context = self.context, None
+                await ctx.close()
+        finally:
+            if self.behavior is not None:
+                self.behavior.close()
+                self.behavior = None
 
     async def send(self, msg: dict, *, valid: Callable[[], bool] = lambda: True) -> dict:
         check_allowed(msg)
         async with self._send_lock:
             if self.page is None or not self._can_act() or not valid():
                 return {"ok": False, "erro": "navegador fechado ou ação cancelada"}
-            return await self.page.evaluate(
+            if self.access.mode == "browser":
+                # Keep the original observer/plan intact until a late navigation
+                # result is reconciled. Building another plan resets its evidence.
+                await self.recover()
+                if self.interactions.halted:
+                    return {"ok": False, "erro": self.interactions.halted}
+                for _ in range(64):
+                    if msg["t"] == "auto.set" and not self.ui.automation_changes(msg):
+                        return {"ok": True}
+                    try:
+                        plan = await self.ui.plan(msg, valid)
+                    except (ValueError, KeyError, TypeError) as exc:
+                        return {"ok": False, "erro": str(exc)}
+                    result = await self.interactions.execute(plan, self._can_act)
+                    if not result.ok or msg["t"] != "auto.set":
+                        return {"ok": result.ok, "erro": result.status, "submitted": result.submitted}
+                return {"ok": False, "erro": "limite de ajustes da automação atingido"}
+            if self.access.mode == "timed_protocol":
+                if not await self.hook_ready():
+                    return {"ok": False, "erro": "conexão não está pronta"}
+                kind = ActionKind.MENU if msg["t"] in ("hunt.select", "centro.ir") else ActionKind.NEW_TARGET
+                delay = self._timing.delay_ms(kind, TimingContext(repeated=msg == self._last_message))
+                await asyncio.sleep(delay / 1000)
+                if not self._can_act() or not valid() or not await self.hook_ready():
+                    return {"ok": False, "erro": "estado mudou durante a espera"}
+                if self.access.hidden_tab == "pause" and not await self.page.evaluate("() => !document.hidden"):
+                    return {"ok": False, "erro": "aba oculta"}
+            result = await self.page.evaluate(
                 "m => window.__pokebot ? window.__pokebot.send(m) : {ok: false, erro: 'hook ausente'}", msg)
+            if result.get("ok"):
+                self._last_message = dict(msg)
+            return result
+
+    async def recover(self):
+        if self.interactions is not None:
+            return await self.interactions.recover(self._can_act)
+        return None
 
     async def hook_ready(self) -> bool:
         if self.page is None:
@@ -163,8 +234,38 @@ class BrowserSession:
     def _on_websocket(self, ws: WebSocket) -> None:
         if _host(ws.url) != self._game_host:
             return
-        ws.on("framereceived", lambda payload: self.on_frame("in", payload))
-        ws.on("framesent", lambda payload: self.on_frame("out", payload))
+        ws.on("framereceived", lambda payload: self._frame("in", payload))
+        ws.on("framesent", lambda payload: self._frame("out", payload))
+
+    def _frame(self, direction: str, payload: str | bytes) -> None:
+        if self.behavior is not None and direction == "out" and isinstance(payload, str):
+            try:
+                msg = json.loads(payload)
+                if isinstance(msg, dict) and msg.get("t") in ALLOWED_TYPES:
+                    now = time.monotonic()
+                    kind = (ActionKind.REPEAT if msg == self._last_protocol_message else
+                            ActionKind.MENU if msg["t"] in ("hunt.select", "centro.ir") else ActionKind.NEW_TARGET)
+                    row = {"event": "protocol_action", "action_type": kind.value}
+                    if self._last_protocol_at is not None:
+                        row["interval_ms"] = (now - self._last_protocol_at) * 1000
+                    self._record_behavior("behavior", row)
+                    self._last_protocol_at, self._last_protocol_message = now, msg
+            except (ValueError, TypeError):
+                pass
+        if self.ui is not None:
+            self.ui.observe(direction, payload)
+        self.on_frame(direction, payload)
+
+    def _on_behavior(self, source, kind, data) -> None:
+        if self.page is not None and source.get("frame") == self.page.main_frame and _host(self.page.url) == self._game_host:
+            self._record_behavior(kind, data)
+
+    def _record_behavior(self, kind, data) -> None:
+        if self.behavior is not None:
+            try:
+                self.behavior.record(kind, data, self._behavior_mode())
+            except (OSError, ValueError, TypeError):
+                log.exception("behavior recording failed")
 
     def _on_hook_event(self, _source, kind: str, data: dict | None) -> None:
         self.on_event(kind, data or {})

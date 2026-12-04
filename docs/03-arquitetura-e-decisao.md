@@ -1,5 +1,7 @@
 # 03 — IdleDeck × 4 Chromes × app próprio, e a arquitetura
 
+Atualização de 02/12/2026: o transporte por WebSocket descrito aqui continua sendo o baseline padrão. O caminho opcional por controles do navegador e os experimentos de tempo/gravação estão em [05-access-study.md](05-access-study.md).
+
 ## O problema que a escolha resolve
 
 O bot precisa, por conta: (1) sessão isolada (o jogo derruba a sessão se a mesma conta abrir em outro lugar), (2) aba que não congela em 2º plano, (3) acesso ao WebSocket do jogo para **ler o estado** e **enviar ações**, (4) ser controlado pela nossa interface.
