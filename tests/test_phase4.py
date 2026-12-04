@@ -205,3 +205,12 @@ def test_disabled_capture_does_nothing():
     engine.on_battle_events([spawn(1, 46, "Paras"), death(1, "Paras")])
     tick(engine, clock)
     assert throws(host) == [] and task.status == "desligada"
+
+
+def test_capture_counts_targets_and_unattempted_expirations_but_not_filtered_ones():
+    engine, host, clock, task = setup(CaptureConfig(enabled=True, targets="species", species_ids=[46], ball_ids=[4]),
+                                      balls={})
+    engine.on_battle_events([spawn(1, 46, "Paras"), death(1, "Paras"), spawn(2, 90, "Shellder"), death(2, "Shellder")])
+    tick(engine, clock)
+    tick(engine, clock, dt=CORPSE_S + 1)
+    assert task.targets_seen == 2 and task.expired_unattempted == 1 and task.skipped == 1

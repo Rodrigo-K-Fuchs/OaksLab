@@ -109,6 +109,9 @@ class ModeConfig(BaseModel):
     """Objetivo da conta (fase 3): o bot escolhe a hunt e o pokemon ativo sozinho."""
     # off = não mexe em hunt nem no ativo; xp / gold = farm; hunt = hunt fixa ou aleatórias
     mode: Literal["off", "xp", "gold", "hunt"] = "off"
+    # Opcional: no Farm XP, reposição e captura podem gastar o ouro acima da reserva fixa
+    # (sem exigir lucro nem preservar o saldo de abertura). Os outros modos mantêm as proteções.
+    spend_for_xp: bool = False
     # xp: "trainer" = XP do treinador (escolhe o melhor par hunt × pokemon);
     #     "pokemon" = upar um pokemon escolhido (ele fica de ativo)
     xp_target: Literal["trainer", "pokemon"] = "trainer"
@@ -160,11 +163,18 @@ class InstanceConfig(BaseModel):
     bonuses: BonusConfig = Field(default_factory=BonusConfig)
     mode: ModeConfig = Field(default_factory=ModeConfig)
 
+    @property
+    def xp_spending_enabled(self) -> bool:
+        return self.mode.mode == "xp" and self.mode.spend_for_xp
+
 
 class AppConfig(BaseModel):
     game_url: str = "https://pokeidle.io/app"
     # "chrome" usa o Google Chrome instalado; "chromium" usa o navegador do Playwright.
     browser_channel: Literal["chrome", "msedge", "chromium"] = "chrome"
+    # API local de suporte (core/debug_api.py, docs/06-debug-api.md). Desligada: com true,
+    # o app abre um servidor só em 127.0.0.1 e grava a senha dele em data/debug-api.json.
+    debug_api: bool = False
     instances: list[InstanceConfig] = Field(default_factory=lambda: default_instances())
     # Preenchido por load() quando o arquivo estava quebrado (não vai para o disco).
     _load_problem: str | None = PrivateAttr(default=None)

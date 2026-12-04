@@ -24,6 +24,7 @@ from browser.session import BrowserSession
 from core import paths
 from core.actions import ActionRejected, RateLimiter, check_allowed
 from core.config import AppConfig, InstanceConfig
+from core.diagnostics import Diagnostics
 from core.recorder import TrafficRecorder
 from core.session_stats import SessionStats
 from core.economy import SessionEconomy
@@ -96,6 +97,7 @@ class Instance:
         self.economy = SessionEconomy(self._replacement_price)
         self._economy_saved_at = 0.0
         self._demand_cache = None
+        self.diagnostics = Diagnostics(paths.ROOT)  # últimas 40 ações, para o relatório de suporte
         self.limiter = RateLimiter(cfg.actions_per_second, cfg.actions_burst)
         self.recorder: TrafficRecorder | None = None
         self.session: BrowserSession | None = None
@@ -300,7 +302,8 @@ class Instance:
                     return any(o.entry.kind == msg["kind"] and o.entry.id == msg["id"] and 0 < msg["qty"] <= o.qty for o in orders)
                 if msg["t"] != "ball.throw":
                     return True
-                return (cfg.capture.enabled and (not cfg.capture.protect_profit or self.capture_affordable(msg["ballId"]))
+                return (cfg.capture.enabled and (not self.effective_config().capture.protect_profit
+                                                 or self.capture_affordable(msg["ballId"]))
                         and corpse is not None and capture.corpses.get(msg["slot"]) is corpse
                         and self.state.hunt_slug == hunt and self.state.balls.get(msg["ballId"], 0) > 0
                         and not game_auto_ball(self.state) and not busy_elsewhere(self.state)
@@ -309,8 +312,17 @@ class Instance:
 
             await self.limiter.acquire()
             if not valid():
+                self.diagnostics.action(msg, "state_changed_before_input")
                 return False
-            result = await session.send(msg, valid=valid)
+            attempt = self.diagnostics.action(msg, "awaiting_result")
+            try:
+                result = await session.send(msg, valid=valid)
+            except BaseException:
+                attempt["status"] = "interrupted"
+                raise
+            # "sent" = o hook entregou ao WebSocket; a resposta do jogo chega pelos eventos.
+            attempt["status"] = "sent" if result.get("ok") else "not_completed"
+            attempt["finished_at"] = time.time()
             if not result.get("ok"):
                 self._log(f"falhou {msg.get('t')}: {result.get('erro')}")
                 return False
@@ -473,6 +485,7 @@ class Instance:
             tuple((p.get("id"), p.get("level"), p.get("maxHp"), p.get("slot")) for p in s.team),
             s.level, (s.eu.get("diaSazonal") or {}).get("chave"), mode.model_dump_json(),
             potions_available(s),
+            self.meter.reward_multipliers((s.active_pokemon or {}).get("id")),
         )
         now = time.monotonic()
         if not force and sig == self._ranking_sig and now - self._ranking_at < self.RANKING_EVERY_S:
@@ -556,6 +569,12 @@ class Instance:
         }
 
     def effective_config(self) -> InstanceConfig:
+        if self.cfg.xp_spending_enabled:
+            # Farm XP com investimento: só a reserva fixa e o teto por hora seguram o gasto.
+            return self.cfg.model_copy(update={
+                "stock": self.cfg.stock.model_copy(update={"protect_starting_gold": False}),
+                "capture": self.cfg.capture.model_copy(update={"protect_profit": False}),
+            })
         stock = self.cfg.stock
         if not stock.protect_starting_gold:
             return self.cfg
@@ -629,20 +648,49 @@ class Instance:
                           "minimum_batch": demand.minimum_batch if demand else 1,
                           "emergency": bool(demand and have <= demand.emergency_below),
                           "next_qty": order.qty if order else 0, "next_cost": order.cost if order else 0})
+        needs_stock = any(r["have"] < r["below"] for r in rules)
         return {"enabled": task.enabled(self.cfg), "status": task.status, "rules": rules,
+                "policy": "xp_investment" if self.cfg.xp_spending_enabled else "protected",
+                "configured_gold_reserve": self.cfg.stock.gold_reserve,
+                "protect_starting_gold": stock.protect_starting_gold,
+                "current_gold": self.state.gold,
+                "budget_blocked": task.enabled(self.cfg) and needs_stock and budget <= 0,
                 "gold_reserve": stock.gold_reserve, "max_spend_per_hour": stock.max_spend_per_hour,
                 "spent_last_hour": spent, "budget": budget, "adaptive": stock.adaptive.model_dump(),
                 "plan_note": notes[0] if notes else "estoque suficiente" if not orders else "lote pronto para reposição"}
 
     def _save_observation(self, force: bool = False) -> None:
         now = time.monotonic()
-        if self.economy.start_gold is None or (not force and now - self._economy_saved_at < 5):
+        if not force and now - self._economy_saved_at < 5:
             return
         self._economy_saved_at = now
+        # Relatório de suporte (lido pela API local, core/debug_api.py). Sem nick, chat nem tráfego.
         report = {"updated_at": time.time(), "status": self.status.value,
+                  "schema_version": 2,
                   "actions_enabled": self.cfg.actions_enabled, "economy": self.economy.snapshot(),
+                  "mode": {"mode": self.cfg.mode.mode, "spend_for_xp": self.cfg.mode.spend_for_xp},
+                  "planner": {"metric": self.ranking_metric, "settings": self.cfg.mode.model_dump(),
+                              "age_seconds": round(self.ranking_age_s(), 1) if self._ranking_at >= 0 else None,
+                              "reward_calibration": self.meter.reward_snapshot(),
+                              "ranking": [c.as_row() for c in self.ranking[:self.RANKING_ROWS]]},
                   "hunt_economy": self.hunt_economy.snapshot(),
-                  "restock": self._restock_snapshot(), "tasks": self.engine.statuses()}
+                  "restock": self._restock_snapshot(),
+                  "tasks": self.engine.statuses(),
+                  "automation": self._automation_snapshot(),
+                  "capture_policy": self.effective_config().capture.model_dump(),
+                  "diagnostics": self.diagnostics.snapshot(self.engine.tasks, now),
+                  "game": {"hunt_slug": self.state.hunt_slug, "in_center": self.state.in_center,
+                           "trainer_level": self.state.level,
+                           "active_pokemon": {k: v for k, v in (self.state.active_pokemon or {}).items()
+                                              if k in ("id", "speciesId", "level", "hp", "maxHp")}},
+                  "inventory": {**{f"ball:{k}": v for k, v in self.state.balls.items()},
+                                **{f"item:{k}": v for k, v in self.state.items.items()}}}
+        capture = next((task for task in self.engine.tasks if task.key == "capture"), None)
+        if capture is not None:
+            report["capture"] = {"tracked_corpses": len(capture.corpses),
+                "targets_seen": capture.targets_seen, "expired_unattempted": capture.expired_unattempted,
+                "awaiting_result": sum(c.thrown_at is not None for c in capture.corpses.values()),
+                "throws": capture.throws, "caught": capture.caught, "unanswered": capture.unanswered}
         try:
             write_text_atomic(paths.MEASURE_DIR / f"{self.id}.session.json",
                               json.dumps(report, ensure_ascii=False, indent=2))

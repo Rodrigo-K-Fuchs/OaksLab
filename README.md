@@ -63,6 +63,7 @@ Em **Configurar → Modo** você escolhe o objetivo da conta:
 - **Sobrevivência:** a hunt sai da lista se um golpe do selvagem, ou uma luta inteira, tirar mais que 1/margem do HP (margem padrão 3×). Se um pokemon desmaiar numa hunt, ela sai da lista para ele.
 - **Estimado + medido:** o simulador usa as fórmulas do jogo (dano, efetividade ampliada da hunt, selvagem ×1,8, HP ×5, recarga dos golpes, Dia Sazonal). Depois de ~10 min numa hunt vale o número medido de verdade (salvo em `data/measure/`). De hora em hora ele mede a 2ª melhor por alguns minutos.
 - **Trocas seguras:** só troca de hunt fora de luta, com 12 s entre trocas de área e 4 s entre trocas de ativo; fica no mínimo 10 min numa hunt que escolheu e só troca se a outra render 10% a mais (ajustável). No Centro espera a volta automática. Nunca usa "desistir do combate". Não mexe em nada durante Safari, Boss, Místico ou Casa.
+- **XP medido de verdade:** uma medição feita com o pokemon 5 níveis ou mais longe do nível atual não vale mais (vale a simulação). O XP que o jogo pagou nos abates dos últimos 2 min (com bônus e buffs ativos) corrige todas as hunts do ranking, visitadas ou não, para o pokemon ativo.
 - A tabela da aba **Modo** mostra, para o time atual, as hunts com melhor pokemon, abates/h, XP/h, ouro/h, poções/h, ouro líquido/h, se o número é estimado ou medido e se a hunt é segura.
 - No modo Hunt, ligue a **Captura** para o bot arremessar nas espécies da hunt; a hunt conclui quando todas tiverem as capturas pedidas.
 
@@ -100,6 +101,12 @@ Com a conta **online** no bot, faça à mão, na janela do jogo, o que o bot vai
 
 A gravação fica em `data/recordings/conta1/` (arquivo `.jsonl` + `.summary.json`). Campos com cara de segredo ou dado pessoal (token, senha, e-mail, aparelho, código 2FA, sessão…, em qualquer grafia) são trocados por `***` antes de gravar, e texto que não é JSON nunca é gravado. Ela permite confirmar os campos marcados **(verificar)** nos documentos.
 
+## API local de suporte (desligada)
+
+Para investigar uma conta sem mexer no desktop: com `"debug_api": true` em `data/config.json`, o app abre uma API só em `127.0.0.1` (porta aleatória, senha nova a cada abertura) que lê o relatório `data/measure/<conta>.session.json` e aceita `pause`, `resume`, `start`, `stop` e `reopen` da conta e `restart` do app. Sem a opção, `python -m core.debug_api serve` ainda serve só as leituras.
+
+Com ela ligada, a senha fica em `data/debug-api.json` (dentro desta pasta, que o OneDrive sincroniza) e qualquer programa do seu PC que leia esse arquivo pode controlar o bot. Por isso ela vem desligada. Detalhes: [docs/06-debug-api.md](docs/06-debug-api.md).
+
 ## Estrutura
 
 ```
@@ -131,5 +138,7 @@ Em **Captura**, a opção de financiar bolas com o loot aguarda lucro observado 
 ### Suprimentos por duração e análise da hunt
 
 **Configurar → Estoque** agora permite repor conforme o consumo medido de cada hunt: padrão de 60 min de suprimentos, gatilho em 15 min e margem de 25%. O bot espera juntar orçamento para um lote útil; compras pequenas ficam reservadas à emergência, sempre respeitando reserva e teto horário.
+
+Em **Farm XP**, a opção **Farm XP: permitir investimento em suprimentos** (aba Estoque, desligada por padrão) deixa a reposição e a captura gastarem o ouro acima da **reserva fixa**, sem exigir lucro nem preservar o saldo de abertura. O teto por hora e a confirmação de cada compra continuam valendo; ao sair de Farm XP as proteções salvas voltam. O Deck mostra **REPOSIÇÃO BLOQUEADA** quando a reserva ou o teto seguram uma compra, e **Investindo em XP** quando a hunt dá custo líquido nesse modo (o custo continua visível).
 
 No **Deck** ou cartão, clique em **Analisar hunt** para ver se o loot cobre bolas, poções e revives, comparar hunts observadas e acompanhar quanto tempo cada suprimento dura. O painel mostra quando ainda falta amostra, em vez de chamar qualquer resultado inicial de lucro confiável. Configuração, critérios e limites: [docs/05-economia-e-reposicao.md](docs/05-economia-e-reposicao.md#reposição-adaptativa-por-hunt).

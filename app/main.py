@@ -1,6 +1,7 @@
 """Ponto de entrada: python -m app.main"""
 from __future__ import annotations
 
+import argparse
 import logging
 import sys
 import threading
@@ -28,6 +29,10 @@ def setup_logging() -> None:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser()
+    # Usado só pelo reinício pedido pela API local (app/control.py); não digite à mão.
+    parser.add_argument("--resume-command")
+    args = parser.parse_args()
     setup_logging()
     cfg = AppConfig.load()
     cfg.save()  # cria data/config.json na primeira vez
@@ -49,7 +54,26 @@ def main() -> int:
     window.showMaximized()
     if cfg.load_problem:
         QMessageBox.warning(window, "Configuração", cfg.load_problem)
-    return app.exec()
+    control = debug_api = None
+    if cfg.debug_api or args.resume_command:
+        # API local de suporte: só com "debug_api": true em data/config.json.
+        from app.control import AppControl
+        from core.debug_api import ensure_started
+        control = AppControl(window, cfg, runtime, resume_command=args.resume_command)
+        try:
+            debug_api = ensure_started()
+            logging.getLogger(__name__).info("API local de suporte ligada (data/debug-api.json)")
+        except OSError:
+            logging.getLogger(__name__).exception("não iniciou a API local de suporte")
+    try:
+        return app.exec()
+    finally:
+        if control is not None:
+            control.close()
+        if debug_api is not None:
+            debug_api.stop()
+        if control is not None:
+            control.relaunch()
 
 
 if __name__ == "__main__":

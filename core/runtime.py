@@ -37,6 +37,11 @@ class BotRuntime:
     # ---- thread ----
     def start(self) -> None:
         self._thread.start()
+        self.submit(self._publish_initial_diagnostics(), "publicar diagnóstico inicial")
+
+    async def _publish_initial_diagnostics(self) -> None:
+        for instance in self.instances.values():
+            instance._save_observation(force=True)
 
     def _run(self) -> None:
         asyncio.set_event_loop(self.loop)
@@ -54,6 +59,38 @@ class BotRuntime:
 
     def stop_instance(self, instance_id: str) -> Future:
         return self.submit(self.instances[instance_id].stop(), f"parar {instance_id}")
+
+    def control_instance(self, instance_id: str, action: str, host_hwnd=None, config=None) -> Future:
+        """Comando da API local (app/control.py): pause, resume, start, stop ou restart."""
+        return self.submit(self._control_instance(instance_id, action, host_hwnd, config),
+                           f"controle local {action} {instance_id}")
+
+    async def _control_instance(self, instance_id, action, host_hwnd, config):
+        inst = self.instances[instance_id]
+        if action in ("pause", "resume"):
+            inst.update_config(config)
+            if action == "pause":
+                # Corta novas ações já; espera a ação em andamento terminar antes do recibo.
+                async with inst._send_lock:
+                    pass
+        elif action == "stop":
+            await inst.stop()
+        elif action in ("start", "restart"):
+            if action == "restart":
+                zoom = inst._zoom_percent
+                await inst.stop()
+                # Reabrir não reaproveita corpos, recibos nem filas das tarefas antigas.
+                inst = Instance(self.cfg, inst.cfg, self.listener, headless=self.headless)
+                inst._zoom_percent = zoom
+                self.instances[instance_id] = inst
+            await self._start_instance(instance_id, host_hwnd)
+            if not inst.browser_open:
+                raise RuntimeError("account_open_failed")
+        else:
+            raise ValueError("unsupported control action")
+        inst._save_observation(force=True)
+        return {"instance_id": instance_id, "status": inst.status.value,
+                "browser_open": inst.browser_open, "actions_enabled": inst.cfg.actions_enabled}
 
     def set_instance_zoom(self, instance_id: str, percent: int) -> Future:
         return self.submit(self.instances[instance_id].set_zoom(percent))

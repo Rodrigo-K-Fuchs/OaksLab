@@ -244,7 +244,7 @@ def test_live_panel_exposes_cost_verdict_and_supply_runway():
 
 def test_adaptive_settings_round_trip_and_window_constraints():
     from PySide6.QtCore import QObject, Signal
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QGroupBox
     from ui.views.instance_settings import InstanceSettingsDialog
     app = QApplication.instance() or QApplication([])
     class Icons(QObject):
@@ -255,6 +255,9 @@ def test_adaptive_settings_round_trip_and_window_constraints():
     cfg = InstanceConfig(id='test', name='Test')
     cfg.stock = stock()
     dialog = InstanceSettingsDialog(cfg, SHOP, {}, icons)
+    controls = [group for group in dialog.findChildren(QGroupBox)
+                if group.title() == dialog.adaptive_on.title()]
+    assert controls == [dialog.adaptive_on], "each restock setting must have one editable control"
     dialog.adaptive_fields['coverage_minutes'].setValue(10)
     dialog._save()
     saved = dialog.result_cfg.stock.adaptive

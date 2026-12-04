@@ -5,9 +5,17 @@ from PySide6.QtWidgets import (QAbstractItemView, QDialog, QFrame, QHBoxLayout,
     QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ui.formatting import num
+from ui.economy import restock_text
 
 COLORS = {'worth': '#5ee0a0', 'loss': '#ff8096', 'risk': '#ff8096', 'thin': '#ffd080',
           'measuring': '#c1b5ff', 'unknown': '#ffd080', 'stale': '#a5a9b5'}
+
+
+def hunt_verdict(snapshot, current):
+    if ((snapshot.get('restock') or {}).get('policy') == 'xp_investment'
+            and current.get('verdict') == 'loss'):
+        return 'Investindo em XP', '#ffd080'
+    return current.get('verdict_label', 'Aguardando uma hunt observada'), COLORS.get(current.get('verdict'), '#c1b5ff')
 
 
 def minutes(value):
@@ -117,8 +125,8 @@ class HuntProfitWidget(QWidget):
         suffix = '' if info.get('observing') else ' · última observação'
         self.title.setText((f"{current['name']} · {current['pokemon_name']} Nv {current['level']}{suffix}"
                             if current else 'Rentabilidade da hunt'))
-        self.verdict.setText(current.get('verdict_label', 'Aguardando uma hunt observada'))
-        color = COLORS.get(current.get('verdict'), '#c1b5ff')
+        label, color = hunt_verdict(snapshot, current)
+        self.verdict.setText(label)
         self.verdict.setStyleSheet(f'color:{color}; font-size:17px; font-weight:600;')
         self.evidence.setText((f"{minutes(current.get('seconds', 0) / 60)} medidos · {num(current.get('kills'))} abates · "
                               f"{current.get('reason', '')}" if current else
@@ -144,7 +152,8 @@ class HuntProfitWidget(QWidget):
                          num(r['below']), num(r['target']), num(r.get('next_qty', 0)), num(r.get('next_cost', 0)), source])
         self.fill(self.supplies, rows)
         self.budget.setText(f"Disponível: {num(stock.get('budget'))} ouro · Reserva: {num(stock.get('gold_reserve'))} · "
-                            f"{stock.get('plan_note', stock.get('status', 'aguardando o jogo'))}")
+                            f"{stock.get('plan_note', stock.get('status', 'aguardando o jogo'))}" +
+                            ('\n' + restock_text(snapshot) if stock.get('policy') == 'xp_investment' else ''))
         profiles = info.get('profiles') or []
         self.fill(self.history, [[r['name'], f"{r['pokemon_name']} Nv {r['level']}", r['capture_mode'],
             r['verdict_label'], num(r['gold_h']), num(r['cost_h']), num(r['net_gold_h']),
@@ -171,9 +180,10 @@ class HuntSummary(QFrame):
     def set_snapshot(self, snapshot):
         self._snapshot = snapshot
         current = (snapshot.get('hunt_economy') or {}).get('current') or {}
-        self.text.setText((f"Hunt: {current['verdict_label']} · {num(current['net_gold_h'])} ouro líquido/h · "
+        label, color = hunt_verdict(snapshot, current)
+        self.text.setText((f"Hunt: {label} · {num(current['net_gold_h'])} ouro líquido/h · "
                            f"{minutes(current['seconds'] / 60)} medidos" if current else 'Hunt: aguardando medição'))
-        self.text.setStyleSheet(f"color:{COLORS.get(current.get('verdict'), '#aeb2c5')};")
+        self.text.setStyleSheet(f"color:{color};")
         if self._dialog is not None and self._dialog.isVisible():
             self._panel.set_snapshot(snapshot)
 

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Callable
 
 from core.state import GameState
+from game.combat import xp_per_kill
 
 log = logging.getLogger(__name__)
 
@@ -68,19 +69,42 @@ class HuntMeter:
         self.samples: dict[str, Sample] = {}
         self._key: str | None = None
         self._last: float | None = None
+        self._hunt_level = 0
+        self._reward: dict | None = None
         self._dirty = False
         self._saved_at = clock()
         self.load()
 
     # ---- leitura ----
-    def get(self, slug: str, pokemon_id) -> Sample | None:
-        return self.samples.get(key(slug, pokemon_id))
+    def get(self, slug: str, pokemon_id, *, level: int | None = None) -> Sample | None:
+        sample = self.samples.get(key(slug, pokemon_id))
+        # Revisited hunts are not the only ones that age: every comparison must
+        # reject old-level measurements before they can override a current sim.
+        if sample and level is not None and abs(level - sample.level) >= LEVEL_RESET:
+            return None
+        return sample
+
+    def reward_multipliers(self, pokemon_id) -> tuple[float, float] | None:
+        row = self._reward
+        if (row and row["pokemon_id"] == pokemon_id
+                and 0 <= self.clock() - row["at"] <= 120):
+            return row["trainer_multiplier"], row["pokemon_multiplier"]
+        return None
+
+    def reward_snapshot(self) -> dict:
+        row = self._reward
+        if not row or self.reward_multipliers(row["pokemon_id"]) is None:
+            return {"available": False}
+        return {"available": True, **{k: v for k, v in row.items() if k != "at"},
+                "age_seconds": round(max(0, self.clock() - row["at"]), 1)}
 
     # ---- entrada ----
     def pause(self) -> None:
         """Conta fora do ar: o tempo até a próxima observação não entra em nenhuma hunt."""
         self._key = None
         self._last = None
+        self._hunt_level = 0
+        self._reward = None
 
     def observe(self, state: GameState) -> None:
         """A cada estado do jogo: soma o tempo ao par (hunt, ativo) em que a conta estava."""
@@ -96,10 +120,11 @@ class HuntMeter:
         if not slug or state.in_center or not active or (state.eu.get("safari") or {}).get("dentro"):
             self._key = None
             return
+        self._hunt_level = int(state.hunt_level(slug) or 0)
         k = key(slug, active.get("id"))
         level = int(active.get("level") or 0)
         s = self.samples.get(k)
-        if s is None or level - s.level >= LEVEL_RESET:
+        if s is None or abs(level - s.level) >= LEVEL_RESET:
             s = self.samples[k] = Sample(level=level)
         self._key = k
 
@@ -116,6 +141,16 @@ class HuntMeter:
                     s.xp_trainer += _num(e.get("xpTreinador", e.get("xp")))
                     s.xp_pokemon += _num(e.get("xpPokemon", e.get("xp")))
                     s.gold += _num(e.get("ouro"))
+                    trainer = _num(e.get("xpTreinador", e.get("xp")))
+                    pokemon = _num(e.get("xpPokemon", e.get("xp")))
+                    if self._hunt_level > 0 and trainer > 0 and pokemon > 0:
+                        slug, pid = self._key.rsplit("|", 1)
+                        base = xp_per_kill(self._hunt_level)
+                        self._reward = {"at": self.clock(), "source_hunt": slug,
+                            "hunt_level": self._hunt_level, "pokemon_id": int(pid),
+                            "base_xp_per_kill": base, "trainer_xp_per_kill": trainer,
+                            "pokemon_xp_per_kill": pokemon, "trainer_multiplier": trainer / base,
+                            "pokemon_multiplier": pokemon / base}
                 elif quem == "jogador":
                     s.faints += 1
             elif k == "cura" and e.get("itemId") is not None:

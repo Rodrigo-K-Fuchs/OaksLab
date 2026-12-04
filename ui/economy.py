@@ -2,12 +2,26 @@
 from ui.formatting import num
 
 
+def restock_text(snapshot: dict) -> str:
+    stock = snapshot.get("restock") or {}
+    if not stock.get("enabled"):
+        return ""
+    if stock.get("budget_blocked"):
+        return "REPOSIÇÃO BLOQUEADA · " + stock.get("plan_note", stock.get("status", "sem orçamento"))
+    if stock.get("policy") == "xp_investment":
+        return (f"Farm XP · investimento permitido · reserva {num(stock.get('gold_reserve'))} · "
+                f"disponível para suprimentos {num(stock.get('budget'))} ouro")
+    return ""
+
+
 def economy_text(snapshot: dict) -> str:
+    stock_line = restock_text(snapshot)
+    warning = stock_line + "\n" if stock_line else ""
     e = snapshot.get("economy") or {}
     if e.get("start_gold") is None:
-        return "Economia: aguardando o saldo da conta"
+        return warning + "Economia: aguardando o saldo da conta"
     profit = num(e.get("operating_profit")) if not e.get("unpriced_uses") else "indeterminado"
-    return (f"Capturas {num(e.get('captures'))}/{num(e.get('balls_used'))} arremessos · "
+    return (warning + f"Capturas {num(e.get('captures'))}/{num(e.get('balls_used'))} arremessos · "
             f"Loot {num(e.get('gross_gold'))} · Compras {num(e.get('purchase_gold'))} · "
             f"Consumo est. {num(e.get('consumable_gold'))} · Lucro est. {profit} · "
             f"Δ saldo {num(e.get('cash_change'))}")
@@ -34,6 +48,13 @@ def economy_detail(snapshot: dict) -> str:
         f"Gasto reservado/confirmado na última hora: {num(stock.get('spent_last_hour'))} · "
         f"Disponível para reposição: {num(stock.get('budget'))}",
     ]
+    if stock.get("policy") == "xp_investment":
+        lines.append("Farm XP permite investir em suprimentos até a reserva fixa e o teto por hora; "
+                     "não exige lucro nem preserva o saldo de abertura.")
+    elif stock.get("protect_starting_gold"):
+        lines.append(f"Saldo de abertura protegido. Reserva configurada: {num(stock.get('configured_gold_reserve'))}; "
+                     f"reserva efetiva: {num(stock.get('gold_reserve'))}.")
+    lines.append("Diagnóstico automático: data/measure/<conta>.session.json, atualizado a cada 5 s.")
     for rule in stock.get("rules") or []:
         lines.append(f"{rule['name']}: {rule['have']} em estoque; abaixo de {rule['below']} → {rule['target']}")
     return "\n".join(lines)

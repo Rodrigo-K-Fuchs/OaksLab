@@ -160,6 +160,13 @@ def plan_purchases(shop: list[ShopEntry], stock: StockConfig, balls: dict[int, i
         if demand and not urgent and now - last_buy.get(entry.key, -1e12) < stock.adaptive.cooldown_minutes * 60:
             notes.append(f"aguardando intervalo de reposição de {entry.name}")
             continue
+        if budget <= 0 and not orders:
+            if int(gold or 0) <= stock.gold_reserve:
+                notes.append(f"reserva bloqueia reposição de {entry.name}: saldo {fmt(gold)}, "
+                             f"reserva {fmt(stock.gold_reserve)}")
+            else:
+                notes.append(f"teto de {fmt(stock.max_spend_per_hour)} ouro/h atingido")
+            break
         qty = min(target - have, MAX_PER_ORDER, budget // entry.price if entry.price > 0 else 0)
         batch = min(target - have, MAX_PER_ORDER, demand.minimum_batch) if demand else 1
         if demand and not urgent and qty < batch:
@@ -267,7 +274,8 @@ class StockTask(Task):
             if hour_cap and self.spent_last_hour(ctx.now) >= hour_cap:
                 self.status = f"teto de {fmt(hour_cap)} ouro/h atingido"
             elif notes:
-                self.status = notes[0] + (f" (reserva {fmt(ctx.cfg.stock.gold_reserve)})" if ctx.cfg.stock.gold_reserve else "")
+                self.status = notes[0] + (f" (reserva {fmt(ctx.cfg.stock.gold_reserve)})"
+                                         if ctx.cfg.stock.gold_reserve and "reserva" not in notes[0] else "")
             else:
                 self.status = "em dia"
             return
